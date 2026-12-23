@@ -1,0 +1,50 @@
+name: Windows 简体中文发布
+on:
+  schedule:
+    - cron: '27 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: chinese-release
+jobs:
+  package:
+    if: github.repository == 'yzsgjw/Anarlog-CN' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            cn
+      - name: 核对上游稳定版并打包
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $r = gh api repos/fastrepl/anarlog/releases/latest | ConvertFrom-Json
+          if ($r.tag_name -cnotmatch '^desktop_v(\d+\.\d+\.\d+)$') { throw 'Unexpected release' }
+          $v = $Matches[1]
+          $tag = "v$v-cn.1"
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$tag" | ConvertFrom-Json
+          if ($tags.ref -contains "refs/tags/$tag") { Write-Host '已发布'; exit 0 }
+          $a = $r.assets | Where-Object name -eq 'anarlog-windows-x86_64-setup.exe'
+          if ($a.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing SHA256' }
+          gh release download $r.tag_name -R fastrepl/anarlog -p $a.name -O setup.exe
+          if ("sha256:$((Get-FileHash setup.exe).Hash)" -ne $a.digest) { throw 'SHA256 mismatch' }
+          function CheckPublisher($file) {
+            $s = Get-AuthenticodeSignature $file
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Fastrepl, Inc.') { throw 'Unexpected signature' }
+          }
+          CheckPublisher setup.exe
+          7z x setup.exe -oextracted -y
+          CheckPublisher extracted/anarlog.exe
+          $name = "Anarlog-CN-$v-win-x64"
+          $summary = python cn/build.py extracted $name
+          7z a -tzip -mx=1 "$name.zip" $name
+          7z t "$name.zip"
+          "$((Get-FileHash "$name.zip").Hash)  $name.zip" | Set-Content "$name.zip.sha256" -Encoding ascii
+          gh release create $tag "$name.zip" "$name.zip.sha256" --target $env:GITHUB_SHA --title "Anarlog $v 简体中文版 · Windows x64" --notes "非官方免安装包。$summary 解压后运行 anarlog.exe，主要语言选择简体中文。上游：$($r.html_url)"
